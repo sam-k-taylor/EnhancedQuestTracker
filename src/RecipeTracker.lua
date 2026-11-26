@@ -37,23 +37,6 @@ local HEADER_TEXT = PROFESSIONS_TRACKER_HEADER_PROFESSION or "Professions"
 local recipeRows, reagentLines = {}, {} -- reagent lines are { text, dash, check }
 local used = { recipe = 0, reagent = 0 }
 
-local function CanMove()
-	return not ns.db.locked or IsShiftKeyDown()
-end
-
--- The window fits its contents, so the title and recipe rows cover nearly all
--- of it; dragging them moves the window too (a drag doesn't also click).
-local function EnableDragToMove(frame)
-	frame:RegisterForDrag("LeftButton")
-	frame:SetScript("OnDragStart", function()
-		if CanMove() then RecipeTracker.frame:StartMoving() end
-	end)
-	frame:SetScript("OnDragStop", function()
-		RecipeTracker.frame:StopMovingOrSizing()
-		RecipeTracker:SavePosition()
-	end)
-end
-
 local function SetAtlasScaled(texture, atlas)
 	texture:SetAtlas(atlas, true)
 	local w, h = texture:GetSize()
@@ -101,7 +84,10 @@ end
 
 local function ShowRecipeMenu(owner, recipe)
 	MenuUtil.CreateContextMenu(owner, function(_, root)
-		root:CreateTitle(recipe.name)
+		-- Titles are blocked in addon menus in combat (see ShowQuestMenu).
+		if not InCombatLockdown() then
+			root:CreateTitle(recipe.name)
+		end
 		local spellBank = Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player
 		if not recipe.isRecraft and C_SpellBook.IsSpellInSpellBook(recipe.recipeID, spellBank, false) then
 			root:CreateButton(PROFESSIONS_TRACKING_VIEW_RECIPE or "View Recipe", function() OpenRecipe(recipe) end)
@@ -138,7 +124,6 @@ local function AcquireRecipeRow(parent)
 				OpenRecipe(self.recipe)
 			end
 		end)
-		EnableDragToMove(row)
 		recipeRows[used.recipe] = row
 	end
 	row:Show()
@@ -190,7 +175,6 @@ function RecipeTracker:Init()
 	f:SetClampedToScreen(true)
 	f:SetMovable(true)
 	f:EnableMouse(true)
-	EnableDragToMove(f)
 	if f.SetBackdrop then
 		f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8" })
 	end
@@ -202,7 +186,6 @@ function RecipeTracker:Init()
 	f.title.text:SetPoint("LEFT")
 	ns:RegisterText(f.title.text)
 	f.title:SetScript("OnClick", ToggleCollapsed)
-	EnableDragToMove(f.title)
 
 	-- Default look title: header bar with a collapse/expand button.
 	f.header = CreateFrame("Frame", nil, f)
@@ -225,6 +208,15 @@ function RecipeTracker:Init()
 	self:ApplyWidth()
 	self:ApplyBackground()
 	self:RestorePosition()
+
+	-- Moved in Edit Mode (see EditMode.lua), where it's shown even while no
+	-- recipes are tracked so it can be placed.
+	ns.EditMode:Register(f, {
+		label = "Profession Tracker",
+		tooltip = "Shows recipes tracked from the professions window. Drag to move.",
+		onDragStop = function() RecipeTracker:SavePosition() end,
+		onToggle = function() RecipeTracker:Layout() end,
+	})
 end
 
 function RecipeTracker:SavePosition()
@@ -405,9 +397,10 @@ function RecipeTracker:Layout()
 	local f = self.frame
 	if not f or not self.recipes then return end
 
-	-- Hidden while nothing is tracked, and along with the quest tracker.
+	-- Hidden while nothing is tracked (except in Edit Mode), and along with the
+	-- quest tracker.
 	local questFrame = ns.Tracker.frame
-	local shown = #self.recipes > 0 and (not questFrame or questFrame:IsShown())
+	local shown = (#self.recipes > 0 or ns.EditMode:IsActive()) and (not questFrame or questFrame:IsShown())
 	f:SetShown(shown)
 	ReleaseAll()
 	if not shown then return end

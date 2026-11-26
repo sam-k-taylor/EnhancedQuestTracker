@@ -70,11 +70,10 @@ local timerLines = {}
 local TIMER_UPDATE_INTERVAL = 0.2
 local TIMER_PREFIX = (TIME_REMAINING or "Time Remaining:") .. " "
 
--- Locked trackers can still be moved/resized while holding Shift.
--- Never in combat: the secure quest item buttons are anchored to the tracker.
+-- The tracker is moved and resized in Edit Mode (see EditMode.lua), never in
+-- combat: the secure quest item buttons are anchored to the tracker.
 local function CanMoveOrResize()
-	if InCombatLockdown() then return false end
-	return not ns.db.locked or IsShiftKeyDown()
+	return ns.EditMode:IsActive() and not InCombatLockdown()
 end
 
 -- Matches the quest log: the server's relative difficulty decides the colour,
@@ -151,7 +150,11 @@ end
 
 local function ShowQuestMenu(owner, questID)
 	MenuUtil.CreateContextMenu(owner, function(_, root)
-		root:CreateTitle(C_QuestLog.GetTitleForQuestID(questID) or "")
+		-- Menu titles mark themselves ignored for gamepad navigation through a
+		-- secure setter that blocks addon menus in combat.
+		if not InCombatLockdown() then
+			root:CreateTitle(C_QuestLog.GetTitleForQuestID(questID) or "")
+		end
 
 		if C_SuperTrack.GetSuperTrackedQuestID() ~= questID then
 			root:CreateButton("Focus", function() C_SuperTrack.SetSuperTrackedQuestID(questID) end)
@@ -379,18 +382,137 @@ local function ShowWaypointButton(row, size)
 	return shown
 end
 
-local function OpenQuest(questID)
-	-- Opening the map from addon code taints it, and in combat the map's pins
-	-- then can't be set up (blocked Button:SetPassThroughButtons).
-	if InCombatLockdown() then
-		ns:Print("Can't open the quest log in combat.")
-		return
-	end
+-- Fallback when the secure opener below didn't open anything: open the quest
+-- directly. This taints the map, but a working click matters more.
+local function OpenQuestDirect(questID)
+	if InCombatLockdown() then return end
 	if QuestMapFrame_OpenToQuestDetails then
 		QuestMapFrame_OpenToQuestDetails(questID)
 	elseif ToggleQuestLog then
 		ToggleQuestLog()
 	end
+end
+
+local function IsMapShown()
+	return WorldMapFrame and WorldMapFrame:IsShown() or false
+end
+
+-- Right-click menu and shift-click link/untrack. Left-click normally lands on
+-- the secure opener below; this only sees it when the opener isn't up.
+local function HandleQuestRowClick(row, button)
+	if button == "RightButton" then
+		ShowQuestMenu(row, row.questID)
+	elseif IsShiftKeyDown() then
+		if not InsertQuestLink(row.questID) then
+			C_QuestLog.RemoveQuestWatch(row.questID)
+			ns:RequestRefresh()
+		end
+	elseif InCombatLockdown() then
+		ns:Print("Can't open the quest log in combat.")
+	else
+		OpenQuestDirect(row.questID)
+	end
+end
+
+-- Secure quest log opener ------------------------------------------------------
+-- Opening the world map from addon code (QuestMapFrame_OpenToQuestDetails etc.)
+-- taints it, and its pins then get blocked in combat (Frame:SetPassThroughButtons,
+-- Frame:SetPropagateMouseClicks) for the rest of the session. Only a real click on
+-- a secure button opens it cleanly, so one secure button is moved over the quest
+-- row under the mouse (outside combat) and clicks the quest log micro button.
+-- Secure code can't show one quest's details, so the quest is just selected.
+-- It's parented to UIParent and placed by screen position rather than anchored
+-- to the row, so the tracker isn't restricted in combat (see ItemButtons.lua).
+local opener
+
+local function HideOpener()
+	if opener and opener:IsShown() and not InCombatLockdown() then
+		opener:Hide()
+	end
+end
+
+local function CreateOpener()
+	if opener or not QuestLogMicroButton then return opener end
+	opener = CreateFrame("Button", "EnhancedQuestTrackerQuestOpener", UIParent, "SecureActionButtonTemplate")
+	opener:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	opener:SetAttribute("type1", "click")
+	opener:SetAttribute("clickbutton", QuestLogMicroButton)
+	opener:SetAttribute("shift-type1", ATTRIBUTE_NOOP or "")
+	opener:SetScript("PreClick", function(self, button)
+		self.mapWasShown = IsMapShown()
+		if button == "LeftButton" and not IsShiftKeyDown() and self.row then
+			C_QuestLog.SetSelectedQuest(self.row.questID)
+		end
+	end)
+	-- Runs after the secure action, so it can't taint it.
+	opener:SetScript("PostClick", function(self, button)
+		local row = self.row
+		if not row then return end
+		-- The "click" action silently skips delegates the client marks as
+		-- off-limits to scripted input, so check the map actually opened.
+		if button == "LeftButton" and not IsShiftKeyDown() then
+			if not self.mapWasShown and not IsMapShown() then
+				OpenQuestDirect(row.questID)
+			end
+			return
+		end
+		HandleQuestRowClick(row, button)
+	end)
+	-- The opener takes the mouse from the row, so it shows the row's hover
+	-- highlight and tooltip itself.
+	opener:SetScript("OnEnter", function(self)
+		if not self.row then return end
+		self.row:LockHighlight()
+		ShowQuestTooltip(self.row)
+	end)
+	opener:SetScript("OnLeave", function(self)
+		GameTooltip_Hide()
+		if self.row then self.row:UnlockHighlight() end
+		HideOpener()
+	end)
+	opener:SetScript("OnHide", function(self)
+		if self.row then self.row:UnlockHighlight() end
+		self.row = nil
+	end)
+	-- Hide before combat lockdown starts: the rows can move in combat, and it
+	-- can't be moved or hidden then.
+	opener:RegisterEvent("PLAYER_REGEN_DISABLED")
+	opener:SetScript("OnEvent", function(self) self:Hide() end)
+	opener:Hide()
+	return opener
+end
+
+-- Covers the quest row with the opener, clipped to the scroll area.
+local function ShowOpener(row)
+	if InCombatLockdown() or not CreateOpener() then return end
+	local scroll = row:GetParent():GetParent()
+	local left, right = row:GetLeft(), row:GetRight()
+	local top, bottom = row:GetTop(), row:GetBottom()
+	local scrollTop, scrollBottom = scroll:GetTop(), scroll:GetBottom()
+	if not (left and right and top and bottom and scrollTop and scrollBottom) then return end
+	top, bottom = math.min(top, scrollTop), math.max(bottom, scrollBottom)
+	if top <= bottom then return end
+
+	-- The row's buttons (POI, waypoint) stay above it; quest item buttons
+	-- are higher still.
+	local level = row:GetFrameLevel() + 1
+	row.poi:SetFrameLevel(level + 1)
+	row.waypoint:SetFrameLevel(level + 1)
+
+	local scale = row:GetEffectiveScale() / UIParent:GetEffectiveScale()
+	if opener.row and opener.row ~= row then opener.row:UnlockHighlight() end
+	opener.row = row
+	opener:SetFrameStrata(row:GetFrameStrata())
+	opener:SetFrameLevel(level)
+	opener:ClearAllPoints()
+	opener:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left * scale, bottom * scale)
+	opener:SetSize((right - left) * scale, (top - bottom) * scale)
+	opener:Show()
+end
+
+local function OnQuestRowEnter(row)
+	ShowQuestTooltip(row)
+	ShowOpener(row)
 end
 
 -- Row factories ---------------------------------------------------------------
@@ -477,21 +599,11 @@ local function AcquireQuestRow(parent)
 		end)
 		row.waypoint:SetScript("OnLeave", GameTooltip_Hide)
 
-		row:SetScript("OnEnter", ShowQuestTooltip)
+		row:SetScript("OnEnter", OnQuestRowEnter)
 		row:SetScript("OnLeave", GameTooltip_Hide)
+		-- Out of combat clicks land on the secure opener covering the row.
 		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-		row:SetScript("OnClick", function(self, button)
-			if button == "RightButton" then
-				ShowQuestMenu(self, self.questID)
-			elseif IsShiftKeyDown() then
-				if not InsertQuestLink(self.questID) then
-					C_QuestLog.RemoveQuestWatch(self.questID)
-					ns:RequestRefresh()
-				end
-			else
-				OpenQuest(self.questID)
-			end
-		end)
+		row:SetScript("OnClick", HandleQuestRowClick)
 		questRows[used.quest] = row
 	end
 	row:Show()
@@ -522,6 +634,7 @@ local function AcquireObjectiveRow(parent)
 end
 
 local function ReleaseAll()
+	HideOpener() -- its row may be reused for another quest
 	for _, r in ipairs(zoneRows) do r:Hide() end
 	for _, r in ipairs(questRows) do r:Hide() end
 	for _, line in ipairs(objectiveRows) do
@@ -561,21 +674,6 @@ function Tracker:Init()
 	f:SetClampedToScreen(true)
 	f:SetMovable(true)
 	f:EnableMouse(true)
-	f:RegisterForDrag("LeftButton")
-	-- The item buttons aren't anchored to the tracker (see ItemButtons.lua), so
-	-- move them along while it's dragged.
-	f:SetScript("OnDragStart", function(self)
-		if not CanMoveOrResize() then return end
-		self:StartMoving()
-		self.mover = self.mover or CreateFrame("Frame", nil, self)
-		self.mover:SetScript("OnUpdate", function() Tracker:UpdateItemButtons() end)
-	end)
-	f:SetScript("OnDragStop", function(self)
-		if self.mover then self.mover:SetScript("OnUpdate", nil) end
-		self:StopMovingOrSizing()
-		Tracker:SavePosition()
-		Tracker:Layout() -- the room below the tracker has changed
-	end)
 	if f.SetBackdrop then
 		f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8" })
 	end
@@ -635,6 +733,7 @@ function Tracker:Init()
 		local offset = self:GetVerticalScroll() - delta * SCROLL_STEP
 		offset = math.max(0, math.min(offset, self:GetVerticalScrollRange()))
 		self:SetVerticalScroll(offset)
+		HideOpener()
 		Tracker:UpdateItemButtons()
 	end)
 
@@ -654,7 +753,9 @@ function Tracker:Init()
 	local grip = CreateFrame("Button", nil, f)
 	grip:SetSize(16, 16)
 	grip:SetPoint("BOTTOMRIGHT", -2, 2)
-	grip:SetFrameLevel(f:GetFrameLevel() + 10)
+	-- Above the Edit Mode overlay.
+	grip:SetFrameStrata("MEDIUM")
+	grip:SetFrameLevel(1001)
 	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
 	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
 	grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
@@ -677,19 +778,28 @@ function Tracker:Init()
 	end)
 	f.grip = grip
 
-	-- The grip is only shown while the mouse is over the tracker (or it's being
-	-- dragged). Polled because the rows take the mouse, so the frame's own
-	-- OnEnter/OnLeave would fire whenever the cursor crosses a row.
-	grip:SetAlpha(0)
-	local hover = CreateFrame("Frame", nil, f)
-	hover.elapsed = 0
-	hover:SetScript("OnUpdate", function(self, elapsed)
-		self.elapsed = self.elapsed + elapsed
-		if self.elapsed < 0.1 then return end
-		self.elapsed = 0
-		grip:SetAlpha((Tracker.sizing or f:IsMouseOver()) and 1 or 0)
-	end)
-	f:HookScript("OnHide", function() grip:SetAlpha(0) end)
+	-- Edit Mode: drag the selection box to move the tracker; the grip is only
+	-- shown then. The item buttons aren't anchored to the tracker (see
+	-- ItemButtons.lua), so move them along while it's dragged.
+	local mover = CreateFrame("Frame", nil, f)
+	ns.EditMode:Register(f, {
+		label = "Quest Tracker",
+		tooltip = "Drag to move. Drag the bottom-right corner to resize.",
+		onDragStart = function()
+			mover:SetScript("OnUpdate", function() Tracker:UpdateItemButtons() end)
+		end,
+		onDragStop = function()
+			mover:SetScript("OnUpdate", nil)
+			Tracker:SavePosition()
+			Tracker:Layout() -- the room below the tracker has changed
+		end,
+		onToggle = function(active)
+			if not active then grip:GetScript("OnMouseUp")() end
+			grip:SetShown(active)
+		end,
+	})
+	grip:SetShown(ns.EditMode:IsActive())
+	f:HookScript("OnHide", HideOpener)
 
 	-- Only a width change affects the rows. Height changes come from fitting
 	-- the contents (or the grip), so just keep the scroll position valid.

@@ -12,7 +12,7 @@ local function AddCheckbox(category, key, name, tooltip, onChanged)
 	if onChanged then
 		setting:SetValueChangedCallback(onChanged)
 	end
-	Settings.CreateCheckbox(category, setting, tooltip)
+	return Settings.CreateCheckbox(category, setting, tooltip)
 end
 
 function Options:Init()
@@ -20,9 +20,6 @@ function Options:Init()
 	self.category = category
 
 	layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Display Options"))
-
-	AddCheckbox(category, "locked", "Lock Tracker",
-		"Prevent the tracker from being moved or resized. Hold Shift to move or resize it anyway.")
 
 	AddCheckbox(category, "hideBlizzardTracker", "Hide Blizzard Quest Tracker",
 		"Hide the default objective tracker while this addon is enabled.",
@@ -44,6 +41,23 @@ function Options:Init()
 	end
 	Settings.CreateDropdown(category, styleSetting, GetStyleOptions,
 		"Visual style of the tracker. Default looks like Blizzard's quest tracker; High Contrast outlines all tracker text so it's easier to read over the game world.")
+
+	local fontFaceSetting = Settings.RegisterAddOnSetting(category, addonName .. "_font", "font", ns.db,
+		Settings.VarType.String, "Font", ns.defaults.font)
+	fontFaceSetting:SetValueChangedCallback(function()
+		ns:UpdateTextStyle()
+		ns.Tracker:Layout()
+		ns.RecipeTracker:Layout()
+	end)
+	local function GetFontOptions()
+		local container = Settings.CreateControlTextContainer()
+		for _, name in ipairs(ns:GetFonts()) do
+			container:Add(name, name)
+		end
+		return container:GetData()
+	end
+	Settings.CreateDropdown(category, fontFaceSetting, GetFontOptions,
+		"Font used for all tracker text. Default uses the game's own fonts. Fonts from SharedMedia and similar addons are listed too.")
 
 	local fontSetting = Settings.RegisterAddOnSetting(category, addonName .. "_fontScale", "fontScale", ns.db,
 		Settings.VarType.Number, "Font Size", ns.defaults.fontScale)
@@ -114,11 +128,19 @@ function Options:Init()
 	-- Party Options: these only apply while in a party (not a raid).
 	layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Party Options"))
 
+	-- Questie makes its own party announcements, so ours are greyed out (and
+	-- skipped in Announce.lua) while it's loaded.
+	local questie = ns.Questie:IsLoaded()
+	local questieNote = questie and "\n\n|cffff8000Disabled because Questie is loaded. Use Questie's announcement options instead.|r" or ""
+	local function NotQuestie() return not questie end
+
 	AddCheckbox(category, "announceParty", "Announce Completed Quests",
-		"When in a party, post a message in party chat when a quest's objectives are complete.")
+		"When in a party, post a message in party chat when a quest's objectives are complete." .. questieNote)
+		:AddModifyPredicate(NotQuestie)
 
 	AddCheckbox(category, "announceAccepted", "Announce Accepted Quests",
-		"When in a party, post a message in party chat when you accept a quest.")
+		"When in a party, post a message in party chat when you accept a quest." .. questieNote)
+		:AddModifyPredicate(NotQuestie)
 
 	AddCheckbox(category, "autoShare", "Auto Share Accepted Quests",
 		"When in a party, automatically share quests with party members as you accept them (if the quest can be shared). Quests shared with you aren't shared back.")

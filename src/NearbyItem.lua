@@ -21,22 +21,6 @@ local BORDER_ATLAS = "UI-QuestTrackerButton-QuestItem-Frame"
 local BORDER_SCALE = 42 / 26
 local OUT_OF_RANGE_COLOR = { 1, 0.3, 0.3 }
 
--- Edit Mode's selection box (EditModeSystemSelectionLayout in
--- Blizzard_EditMode, which isn't global).
-local SELECTION_LAYOUT = {
-	["TopRightCorner"] = { atlas = "%s-NineSlice-Corner", mirrorLayout = true, x = 8, y = 8 },
-	["TopLeftCorner"] = { atlas = "%s-NineSlice-Corner", mirrorLayout = true, x = -8, y = 8 },
-	["BottomLeftCorner"] = { atlas = "%s-NineSlice-Corner", mirrorLayout = true, x = -8, y = -8 },
-	["BottomRightCorner"] = { atlas = "%s-NineSlice-Corner", mirrorLayout = true, x = 8, y = -8 },
-	["TopEdge"] = { atlas = "_%s-NineSlice-EdgeTop" },
-	["BottomEdge"] = { atlas = "_%s-NineSlice-EdgeBottom" },
-	["LeftEdge"] = { atlas = "!%s-NineSlice-EdgeLeft" },
-	["RightEdge"] = { atlas = "!%s-NineSlice-EdgeRight" },
-	["Center"] = { atlas = "%s-NineSlice-Center", x = -8, y = 8, x1 = 8, y1 = -8 },
-}
-local HIGHLIGHT_KIT = "editmode-actionbar-highlight"
-local SELECTED_KIT = "editmode-actionbar-selected"
-
 local holder, button, overlay, driver
 local candidates = {} -- quests with a usable item (see Refresh)
 local shownKey -- what the button is set up for, so ticks only change it when needed
@@ -136,75 +120,27 @@ end
 
 -- Edit Mode -------------------------------------------------------------------
 
-local function ApplySelection(kit)
-	if NineSliceUtil and overlay.kit ~= kit then
-		NineSliceUtil.ApplyLayout(overlay, SELECTION_LAYOUT, kit)
-		overlay.kit = kit
-	end
+local function SetEditMode(active)
+	editMode = active
+	Update()
+	UpdateDriver()
 end
 
+-- In Edit Mode a placeholder icon shows where the button sits.
 local function CreateOverlay()
-	overlay = CreateFrame("Frame", nil, holder)
-	overlay:SetAllPoints()
-	overlay:SetFrameStrata("MEDIUM")
-	overlay:SetFrameLevel(1000)
-	overlay:EnableMouse(true)
-	overlay:RegisterForDrag("LeftButton")
-	overlay:Hide()
-
+	overlay = ns.EditMode:Register(holder, {
+		label = LABEL,
+		tooltip = "Shows the item of a quest whose objective you're near. Drag to move.",
+		isEnabled = IsEnabled,
+		onDragStop = function() NearbyItem:SavePosition() end,
+		onToggle = SetEditMode,
+	})
 	overlay.icon = overlay:CreateTexture(nil, "ARTWORK")
 	overlay.icon:SetAllPoints()
 	overlay.icon:SetTexture(PLACEHOLDER_ICON)
 	overlay.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 	overlay.icon:SetAlpha(0.6)
-
-	overlay.label = overlay:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	overlay.label:SetPoint("TOP", overlay, "BOTTOM", 0, -10)
-	overlay.label:SetText(LABEL)
-	overlay.label:Hide()
-
-	ApplySelection(HIGHLIGHT_KIT)
-
-	overlay:SetScript("OnEnter", function(self)
-		ApplySelection(SELECTED_KIT)
-		self.label:Show()
-		GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
-		GameTooltip:SetText(LABEL)
-		GameTooltip:AddLine("Shows the item of a quest whose objective you're near. Drag to move.", 1, 1, 1, true)
-		GameTooltip:Show()
-	end)
-	overlay:SetScript("OnLeave", function(self)
-		if not self.moving then
-			ApplySelection(HIGHLIGHT_KIT)
-			self.label:Hide()
-		end
-		GameTooltip_Hide()
-	end)
-	overlay:SetScript("OnDragStart", function(self)
-		if InCombatLockdown() then return end
-		self.moving = true
-		GameTooltip_Hide()
-		holder:StartMoving()
-	end)
-	overlay:SetScript("OnDragStop", function(self)
-		self.moving = false
-		holder:StopMovingOrSizing()
-		NearbyItem:SavePosition()
-		if not self:IsMouseOver() then
-			ApplySelection(HIGHLIGHT_KIT)
-			self.label:Hide()
-		end
-	end)
-end
-
-function NearbyItem:SetEditMode(active)
-	editMode = active
-	if not holder then return end
-	ApplySelection(HIGHLIGHT_KIT)
-	overlay.label:Hide()
-	overlay:SetShown(active and IsEnabled())
-	Update()
-	UpdateDriver()
+	editMode = ns.EditMode:IsActive()
 end
 
 -- Frame -----------------------------------------------------------------------
@@ -254,14 +190,6 @@ function NearbyItem:Init()
 
 	driver = CreateFrame("Frame")
 	CreateOverlay()
-
-	if EventRegistry then
-		EventRegistry:RegisterCallback("EditMode.Enter", function() NearbyItem:SetEditMode(true) end, NearbyItem)
-		EventRegistry:RegisterCallback("EditMode.Exit", function() NearbyItem:SetEditMode(false) end, NearbyItem)
-	end
-	if EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive() then
-		self:SetEditMode(true)
-	end
 end
 
 function NearbyItem:SavePosition()
@@ -307,7 +235,7 @@ end
 -- Called when the option is toggled.
 function NearbyItem:ApplyEnabled()
 	if not holder then return end
-	overlay:SetShown(editMode and IsEnabled())
+	ns.EditMode:Update(overlay)
 	self:Refresh()
 end
 

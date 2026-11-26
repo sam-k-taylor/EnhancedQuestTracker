@@ -19,8 +19,9 @@ local function InParty()
 	return IsInGroup() and not IsInRaid()
 end
 
+-- Questie makes its own party announcements, so ours are off while it's loaded.
 local function ShouldAnnounce()
-	return ns.db.announceParty and InParty()
+	return ns.db.announceParty and InParty() and not ns.Questie:IsLoaded()
 end
 
 -- Quest IDs offered to us by another player. A shared quest opens the quest
@@ -57,7 +58,7 @@ function Announce:OnQuestAccepted(questID)
 	if ns.db.autoShare and not wasShared then
 		ShareQuest(questID)
 	end
-	if not ns.db.announceAccepted then return end
+	if not ns.db.announceAccepted or ns.Questie:IsLoaded() then return end
 	local link = GetQuestLink and GetQuestLink(questID)
 	local title = link or C_QuestLog.GetTitleForQuestID(questID)
 	if title then

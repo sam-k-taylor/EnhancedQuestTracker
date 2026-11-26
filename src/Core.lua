@@ -6,7 +6,6 @@ local DEFAULTS = {
 	point = { "TOPRIGHT", "UIParent", "TOPRIGHT", -80, -220 },
 	width = 260,
 	height = 400,
-	locked = false,
 	hideBlizzardTracker = true,
 	announceParty = true,
 	announceAccepted = false,
@@ -14,6 +13,7 @@ local DEFAULTS = {
 	showRewards = false,
 	tomtomButton = true, -- only shown when TomTom is installed
 	style = "Default",
+	font = "Default", -- name from ns:GetFonts(); Default keeps each text's own font
 	fontScale = 100, -- percent of the default font sizes
 	bgOpacity = 0, -- percent opacity of the tracker background
 	groupByZone = true,
@@ -26,6 +26,7 @@ local DEFAULTS = {
 	-- Nearby quest item button (see NearbyItem.lua), moved in Edit Mode.
 	nearbyItemButton = true,
 	nearbyItemPoint = { "BOTTOM", "UIParent", "BOTTOM", 0, 260 },
+	questiePromptDismissed = false, -- "Don't Ask Again" on the Questie tracker popup
 }
 ns.defaults = DEFAULTS
 
@@ -78,12 +79,161 @@ function ns:RequestRefresh()
 	end)
 end
 
--- Text styling ---------------------------------------------------------------
+-- Fonts ---------------------------------------------------------------------
 
--- Every tracker font string is registered here, with its template's font size,
--- so the style's text outline and the font size option can be applied to
--- existing text. A font string can use a different base size per look.
-local styledText = {} -- [fontString] = { size = base font size, looks = { [look] = size } }
+-- Fonts offered by the Font option, besides Default (each text's own font, which
+-- has the right glyphs for the client's language). Fonts the client can't load
+-- are left out (see ns:GetFonts), so bundled fonts can be optional files.
+local FONTS = {
+	{ name = "Friz Quadrata", path = "Fonts\\FRIZQT__.TTF" },
+	{ name = "Arial Narrow", path = "Fonts\\ARIALN.TTF" },
+	{ name = "Skurri", path = "Fonts\\skurri.ttf" },
+	{ name = "Morpheus", path = "Fonts\\MORPHEUS.ttf" },
+	{ name = "2002", path = "Fonts\\2002.ttf" },
+	{ name = "2002 Bold", path = "Fonts\\2002B.ttf" },
+	{ name = "DorisPP", path = "Interface\\AddOns\\" .. addonName .. "\\media\\fonts\\DORISBR.ttf" },
+}
+local DEFAULT_FONT = "Default"
+
+-- The client loads font files from addons asynchronously: the first SetFont
+-- with a new file starts loading it and fails, and later calls succeed once
+-- it's loaded. Missing files keep failing. So a font that fails is retried for
+-- a while (see WatchFont), and the tracker text is restyled when it loads.
+local FONT_RETRY_INTERVAL = 0.25
+local FONT_RETRY_LIMIT = 40 -- 10 seconds
+
+local fontLoads = {} -- [path] = true once it has loaded
+local fontProbes = {} -- [path] = font string used to load it
+local fontRetries = {} -- [path] = attempts left, while it's still loading
+local fontTicker
+
+-- Returns whether path has loaded, trying to load it if not.
+local function CanLoadFont(path)
+	if fontLoads[path] then return true end
+	local probe = fontProbes[path]
+	if not probe then
+		probe = UIParent:CreateFontString(nil, "BACKGROUND")
+		fontProbes[path] = probe
+	end
+	if probe:SetFont(path, 12, "") then
+		fontLoads[path] = true
+		fontRetries[path] = nil
+		return true
+	end
+	return false
+end
+
+-- Keeps trying fonts that failed to load until they load or run out of
+-- attempts; when one loads, the tracker text is restyled.
+local function RetryFonts()
+	local loaded, pending = false, false
+	for path, left in pairs(fontRetries) do
+		if CanLoadFont(path) then
+			loaded = true
+		elseif left <= 1 then
+			fontRetries[path] = nil
+		else
+			fontRetries[path] = left - 1
+			pending = true
+		end
+	end
+	if not pending and fontTicker then
+		fontTicker:Cancel()
+		fontTicker = nil
+	end
+	if loaded and ns.db and ns.Tracker then
+		ns:UpdateTextStyle()
+		ns.Tracker:Layout()
+		ns.RecipeTracker:Layout()
+	end
+end
+
+local function WatchFont(path)
+	if CanLoadFont(path) or fontRetries[path] then return end
+	fontRetries[path] = FONT_RETRY_LIMIT
+	fontTicker = fontTicker or C_Timer.NewTicker(FONT_RETRY_INTERVAL, RetryFonts)
+end
+
+local function GetSharedMedia()
+	return LibStub and LibStub("LibSharedMedia-3.0", true)
+end
+
+-- Returns the font file for a font name, or nil for Default or a font that's
+-- no longer available. Fonts registered with LibSharedMedia (by SharedMedia
+-- and similar addons) are offered too.
+function ns:GetFontPath(name)
+	if not name or name == DEFAULT_FONT then return end
+	for _, font in ipairs(FONTS) do
+		if font.name == name and CanLoadFont(font.path) then
+			return font.path
+		end
+	end
+	-- Not one of ours (or ours failed to load): another addon may have it.
+	local lsm = GetSharedMedia()
+	local path = lsm and lsm:IsValid("font", name) and lsm:Fetch("font", name)
+	return path and CanLoadFont(path) and path or nil
+end
+
+-- Starts loading the bundled fonts and any fonts other addons have registered,
+-- so they're ready by the time they're picked. Called again at login, once the
+-- other addons have registered theirs.
+function ns:PreloadFonts()
+	for _, font in ipairs(FONTS) do WatchFont(font.path) end
+	local lsm = GetSharedMedia()
+	if lsm then
+		for _, name in ipairs(lsm:List("font")) do
+			local path = lsm:Fetch("font", name)
+			if path then WatchFont(path) end
+		end
+	end
+end
+ns:PreloadFonts()
+
+-- Prints whether each bundled and game font loads, for /eqt fonts.
+function ns:PrintFonts()
+	for _, font in ipairs(FONTS) do
+		local state = CanLoadFont(font.path) and "|cff00ff00loaded|r"
+			or fontRetries[font.path] and "|cffffff00loading|r" or "|cffff0000failed|r"
+		ns:Print(font.name, state, font.path)
+	end
+	ns:Print("Selected:", ns.db.font, ns:GetFontPath(ns.db.font) or "(Default)")
+end
+
+-- Names of the fonts that can be picked, Default first.
+function ns:GetFonts()
+	-- seen holds names and (lower-cased) paths, so a font another addon
+	-- registered under a different name isn't listed twice.
+	local names, seen = { DEFAULT_FONT }, { [DEFAULT_FONT] = true }
+	for _, font in ipairs(FONTS) do
+		if CanLoadFont(font.path) then
+			names[#names + 1] = font.name
+			seen[font.name] = true
+			seen[font.path:lower()] = true
+		end
+	end
+	local lsm = GetSharedMedia()
+	if lsm then
+		local extra = {}
+		for _, name in ipairs(lsm:List("font")) do
+			local path = not seen[name] and ns:GetFontPath(name)
+			if path and not seen[path:lower()] then
+				extra[#extra + 1] = name
+				seen[name] = true
+				seen[path:lower()] = true
+			end
+		end
+		table.sort(extra)
+		for _, name in ipairs(extra) do names[#names + 1] = name end
+	end
+	return names
+end
+
+-- Text styling ----------------------------------------------------------------
+
+-- Every tracker font string is registered here, with its template's font and
+-- size, so the font, style's text outline and font size options can be applied
+-- to existing text. A font string can use a different base size per look.
+local styledText = {} -- [fontString] = { font = template font, size = base font size, looks = { [look] = size } }
 
 -- Scales a font-relative size (row heights, indents) by the font size option.
 function ns:Scale(value)
@@ -93,14 +243,14 @@ end
 local function ApplyTextStyle(fontString, info)
 	local style = ns:GetStyle()
 	local size = info.looks and info.looks[style.look] or info.size
-	local font = fontString:GetFont()
+	local font = ns:GetFontPath(ns.db.font) or info.font
 	fontString:SetFont(font, size * ns.db.fontScale / 100, style.textOutline)
 end
 
 -- lookSizes: optional { [look] = base font size } overriding the template's size.
 function ns:RegisterText(fontString, lookSizes)
-	local _, size = fontString:GetFont()
-	local info = { size = size, looks = lookSizes }
+	local font, size = fontString:GetFont()
+	local info = { font = font, size = size, looks = lookSizes }
 	styledText[fontString] = info
 	ApplyTextStyle(fontString, info)
 end
@@ -190,17 +340,21 @@ events:SetScript("OnEvent", function(_, event, arg1)
 			if ns.db.bgOpacity == nil and ns.db.style ~= nil and ns.db.style ~= "Default" then
 				ns.db.bgOpacity = 35
 			end
+			-- Moving the trackers is now done in Edit Mode, so there's nothing to lock.
+			ns.db.locked = nil
 			ApplyDefaults(ns.db, DEFAULTS)
 			ns.Options:Init()
 		elseif arg1 == "Blizzard_ObjectiveTracker" and ns.db then
 			ns:UpdateBlizzardTracker()
 		end
 	elseif event == "PLAYER_LOGIN" then
+		ns:PreloadFonts()
 		ns.Tracker:Init()
 		ns.RecipeTracker:Init()
 		ns.NearbyItem:Init()
 		ns:UpdateBlizzardTracker()
 		ns:RequestRefresh()
+		ns.Questie:CheckTracker()
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		ns:UpdateBlizzardTracker()
 		ns:RequestRefresh()
@@ -230,13 +384,18 @@ SLASH_ENHANCEDQUESTTRACKER1 = "/eqt"
 SLASH_ENHANCEDQUESTTRACKER2 = "/enhancedquesttracker"
 SlashCmdList.ENHANCEDQUESTTRACKER = function(msg)
 	local cmd = strtrim(msg or ""):lower()
-	if cmd == "lock" then
-		ns.db.locked = not ns.db.locked
-		ns:Print(ns.db.locked and "Tracker locked (hold Shift to move/resize)." or "Tracker unlocked.")
+	if cmd == "move" or cmd == "lock" then
+		if EditModeManagerFrame and not InCombatLockdown() then
+			ShowUIPanel(EditModeManagerFrame)
+		else
+			ns:Print("Open Edit Mode to move or resize the trackers.")
+		end
 	elseif cmd == "blizz" then
 		ns.db.hideBlizzardTracker = not ns.db.hideBlizzardTracker
 		ns:UpdateBlizzardTracker()
 		ns:Print(ns.db.hideBlizzardTracker and "Blizzard tracker hidden." or "Blizzard tracker shown.")
+	elseif (cmd == "announce" or cmd == "announceaccept") and ns.Questie:IsLoaded() then
+		ns:Print("Party announcements are handled by Questie while it's loaded.")
 	elseif cmd == "announce" then
 		ns.db.announceParty = not ns.db.announceParty
 		ns:Print(ns.db.announceParty and "Party quest completion announcements on." or "Party quest completion announcements off.")
@@ -259,11 +418,13 @@ SlashCmdList.ENHANCEDQUESTTRACKER = function(msg)
 		ns.RecipeTracker:RestorePosition()
 		ns.db.nearbyItemPoint = CopyTable(DEFAULTS.nearbyItemPoint)
 		ns.NearbyItem:RestorePosition()
+	elseif cmd == "fonts" then
+		ns:PrintFonts()
 	elseif cmd == "options" or cmd == "config" then
 		ns.Options:Open()
 	elseif cmd == "toggle" or cmd == "" then
 		ns.Tracker:Toggle()
 	else
-		ns:Print("Commands: toggle, options, lock, blizz, announce, announceaccept, share, expand, reset")
+		ns:Print("Commands: toggle, options, move, blizz, announce, announceaccept, share, expand, reset")
 	end
 end

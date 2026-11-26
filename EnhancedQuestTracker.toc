@@ -4,14 +4,16 @@
 ## Author: Sam Taylor
 ## IconTexture: Interface\AddOns\EnhancedQuestTracker\media\icon
 ## Version: 1.0.6
-## OptionalDeps: TomTom
+## OptionalDeps: TomTom, Questie
 ## SavedVariables: EnhancedQuestTrackerDB
 
 src\Core.lua
 src\QuestData.lua
+src\Questie.lua
 src\Announce.lua
 src\TomTom.lua
 src\ItemButtons.lua
+src\EditMode.lua
 src\NearbyItem.lua
 src\Tracker.lua
 src\RecipeData.lua
